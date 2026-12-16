@@ -155,11 +155,13 @@ final class _BoxReference<Value>: MutableReference, Observable, Perceptible, @un
       if Thread.isMainThread {
         return try _$perceptionRegistrar.withMutation(of: self, keyPath: keyPath, mutation)
       } else {
-        let result = try mutation()
-        DispatchQueue.main.async {
-          self._$perceptionRegistrar.withMutation(of: self, keyPath: keyPath) {}
+        // A throwing mutation can still write back its inout value.
+        defer {
+          DispatchQueue.main.async {
+            self._$perceptionRegistrar.withMutation(of: self, keyPath: keyPath) {}
+          }
         }
-        return result
+        return try mutation()
       }
     #endif
   }
@@ -340,11 +342,13 @@ final class _PersistentReference<Key: SharedReaderKey>:
       if Thread.isMainThread {
         return try _$perceptionRegistrar.withMutation(of: self, keyPath: keyPath, mutation)
       } else {
-        let result = try mutation()
-        DispatchQueue.main.async {
-          self._$perceptionRegistrar.withMutation(of: self, keyPath: keyPath) {}
+        // A throwing mutation can still write back its inout value.
+        defer {
+          DispatchQueue.main.async {
+            self._$perceptionRegistrar.withMutation(of: self, keyPath: keyPath) {}
+          }
         }
-        return result
+        return try mutation()
       }
     #endif
   }

@@ -150,9 +150,8 @@ public struct SharedReader<Value> {
       return self
     }
     nonmutating set {
-      let oldReference = reference
+      reference.touch()
       reference = newValue.reference
-      oldReference.touch()
     }
   }
 
