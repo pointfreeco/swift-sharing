@@ -1,6 +1,7 @@
 #if CustomDump
   import Combine
   import CustomDump
+  import Foundation
   import PerceptionCore
   @_spi(SharedChangeTracking) import Sharing
   import Testing
@@ -102,6 +103,62 @@
         #expect($count == $count)
         #expect(counts.withLock(\.self) == [0, 1])
       }
+    }
+
+    @Test func assertedPersistedChanges() {
+      @Shared(.inMemory("count")) var count = 0
+
+      let counts = Mutex<[Int]>([])
+      let cancellable = $count.publisher.sink { @Sendable value in
+        counts.withLock { $0.append(value) }
+      }
+      defer { _ = cancellable }
+
+      let tracker = SharedChangeTracker()
+      tracker.track {
+        $count.withLock { $0 += 1 }
+      }
+
+      tracker.assert {
+        #expect($count != $count)
+
+        $count.withLock { $0 = 1 }
+
+        #expect($count == $count)
+        #expect(counts.withLock(\.self) == [0, 1])
+      }
+    }
+
+    @Test func assertedSubscriberYield() {
+      class Key: SharedReaderKey, @unchecked Sendable {
+        let id = UUID()
+        var subscriber: SharedSubscriber<Int>?
+        func load(context: LoadContext<Int>, continuation: LoadContinuation<Int>) {
+          continuation.resumeReturningInitialValue()
+        }
+        func subscribe(
+          context: LoadContext<Int>, subscriber: SharedSubscriber<Int>
+        ) -> SharedSubscription {
+          self.subscriber = subscriber
+          return SharedSubscription {}
+        }
+      }
+
+      let key = Key()
+      @SharedReader(key) var count = 0
+
+      let counts = Mutex<[Int]>([])
+      let cancellable = $count.publisher.sink { @Sendable value in
+        counts.withLock { $0.append(value) }
+      }
+      defer { _ = cancellable }
+
+      key.subscriber?.yield(1)
+      SharedChangeTracker().assert {
+        key.subscriber?.yield(2)
+      }
+
+      #expect(counts.withLock(\.self) == [0, 1])
     }
 
     @Test func unassertedChanges() {
