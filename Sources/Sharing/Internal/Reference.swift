@@ -47,14 +47,7 @@ final class _BoxReference<Value>: MutableReference, Observable, Perceptible, @un
   private let lock = NSRecursiveLock()
 
   #if canImport(Combine)
-    private var value: Value {
-      willSet {
-        @Dependency(\.snapshots) var snapshots
-        if !snapshots.isAsserting {
-          subject.send(newValue)
-        }
-      }
-    }
+    private var value: Value
     let subject = PassthroughRelay<Value>()
 
     var publisher: any Publisher<Value, Never> {
@@ -116,9 +109,29 @@ final class _BoxReference<Value>: MutableReference, Observable, Perceptible, @un
     withMutation(keyPath: \.value) {}
   }
 
+  private func mutate<R>(_ body: (inout Value) throws -> R) rethrows -> R {
+    #if canImport(Combine)
+      lock.lock()
+      var newValue = value
+      defer {
+        value = newValue
+        lock.unlock()
+        // NB: Resolving a dependency takes a lock that can be held while waiting for this one, so
+        //     read 'snapshots' and notify subscribers only after unlocking.
+        @Dependency(\.snapshots) var snapshots
+        if !snapshots.isAsserting {
+          subject.send(newValue)
+        }
+      }
+      return try body(&newValue)
+    #else
+      return try lock.withLock { try body(&value) }
+    #endif
+  }
+
   func withLock<R>(_ body: (inout Value) throws -> R) rethrows -> R {
     try withMutation(keyPath: \.value) {
-      try lock.withLock { try body(&value) }
+      try mutate(body)
     }
   }
 
@@ -176,14 +189,7 @@ final class _PersistentReference<Key: SharedReaderKey>:
   private let lock = NSRecursiveLock()
 
   #if canImport(Combine)
-    private var value: Key.Value {
-      willSet {
-        @Dependency(\.snapshots) var snapshots
-        if !snapshots.isAsserting {
-          subject.send(newValue)
-        }
-      }
-    }
+    private var value: Key.Value
     private let subject = PassthroughRelay<Value>()
 
     var publisher: any Publisher<Key.Value, Never> {
@@ -275,9 +281,29 @@ final class _PersistentReference<Key: SharedReaderKey>:
     }
     set {
       withMutation(keyPath: \.value) {
-        lock.withLock { value = newValue }
+        mutate { $0 = newValue }
       }
     }
+  }
+
+  private func mutate<R>(_ body: (inout Key.Value) throws -> R) rethrows -> R {
+    #if canImport(Combine)
+      lock.lock()
+      var newValue = value
+      defer {
+        value = newValue
+        lock.unlock()
+        // NB: Resolving a dependency takes a lock that can be held while waiting for this one, so
+        //     read 'snapshots' and notify subscribers only after unlocking.
+        @Dependency(\.snapshots) var snapshots
+        if !snapshots.isAsserting {
+          subject.send(newValue)
+        }
+      }
+      return try body(&newValue)
+    #else
+      return try lock.withLock { try body(&value) }
+    #endif
   }
 
   func load() async throws {
@@ -395,9 +421,9 @@ extension _PersistentReference: MutableReference, Equatable where Key: SharedKey
 
   func withLock<R>(_ body: (inout Key.Value) throws -> R) rethrows -> R {
     try withMutation(keyPath: \.value) {
-      let (result, modifiedValue) = try lock.withLock {
-        let result = try body(&value)
-        return (result, value)
+      let (result, modifiedValue) = try mutate {
+        let result = try body(&$0)
+        return (result, $0)
       }
       let key = key
       key.save(

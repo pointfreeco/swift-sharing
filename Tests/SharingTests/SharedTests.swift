@@ -1,3 +1,4 @@
+import Combine
 import Dependencies
 import Foundation
 import PerceptionCore
@@ -71,6 +72,52 @@ import Testing
         }
         taskGroup.addTask { await c.value }
       }
+    }
+
+    @Test func lockingOrderWhenWritingBeforeDependencyResolves() async {
+      await writeWhileDependencyResolves(writesFirst: true)
+    }
+
+    @Test func lockingOrderWhenWritingAfterDependencyStartsResolving() async {
+      await writeWhileDependencyResolves(writesFirst: false)
+    }
+
+    private func writeWhileDependencyResolves(writesFirst: Bool) async {
+      struct D: TestDependencyKey {
+        @SharedReader(.inMemory("count")) var count = 0
+        static var testValue: D {
+          Thread.sleep(forTimeInterval: 0.02)
+          return D()
+        }
+      }
+      struct Other: TestDependencyKey {
+        static var testValue: Other { Other() }
+      }
+      @Shared(.inMemory("count")) var count = 0
+      let cancellable = $count.publisher.dropFirst().sink { _ in
+        @Dependency(Other.self) var other
+        _ = other
+      }
+      defer { cancellable.cancel() }
+
+      let timeout = DispatchWorkItem { fatalError("Deadlock detected") }
+      DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: timeout)
+      defer { timeout.cancel() }
+
+      let a = Task {
+        try? await Task.sleep(nanoseconds: writesFirst ? 10_000_000 : 0)
+        @Dependency(D.self) var d
+        _ = d.count
+      }
+      let b = Task { [$count] in
+        try? await Task.sleep(nanoseconds: writesFirst ? 0 : 10_000_000)
+        $count.withLock {
+          Thread.sleep(forTimeInterval: 0.02)
+          $0 += 1
+        }
+      }
+      _ = await (a.value, b.value)
+      #expect(count == 1)
     }
   }
 
