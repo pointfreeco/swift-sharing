@@ -144,9 +144,11 @@ public struct Shared<Value> {
     line: UInt = #line,
     column: UInt = #column
   ) rethrows -> R {
-    try reference.withLock { value in
-      @Dependency(\.snapshots) var snapshots
-      if snapshots.isAsserting {
+    @Dependency(\.snapshots) var snapshots
+    let isAsserting = snapshots.isAsserting
+    let isTracking = snapshots.isTracking
+    return try reference.withLock { value in
+      if isAsserting {
         var snapshot = reference.snapshot ?? reference.wrappedValue
         defer {
           reference.takeSnapshot(
@@ -158,14 +160,16 @@ public struct Shared<Value> {
           )
         }
         return try operation(&snapshot)
-      } else if snapshots.isTracking, reference.snapshot == nil {
-        reference.takeSnapshot(
-          value,
-          fileID: fileID,
-          filePath: filePath,
-          line: line,
-          column: column
-        )
+      } else if isTracking {
+        SharedChangeTrackerLocals.$isAsserting.withValue(false) {
+          reference.takeSnapshot(
+            value,
+            fileID: fileID,
+            filePath: filePath,
+            line: line,
+            column: column
+          )
+        }
       }
       return try operation(&value)
     }

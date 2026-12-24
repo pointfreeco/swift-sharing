@@ -1,7 +1,8 @@
 import Dependencies
+import DependenciesTestSupport
 import Foundation
 import PerceptionCore
-import Sharing
+@_spi(SharedChangeTracking) import Sharing
 import Testing
 
 #if CustomDump
@@ -71,6 +72,54 @@ import Testing
         }
         taskGroup.addTask { await c.value }
       }
+    }
+
+    @Test(.dependencies, arguments: [false, true])
+    func lockingOrderWhenWritingWhileDependencyResolves(isTracking: Bool) async {
+      @Shared(.inMemory("count")) var count = 0
+      let isWriting = DispatchSemaphore(value: 0)
+      let isResolving = DispatchSemaphore(value: 0)
+      let tracker = SharedChangeTracker(reportUnassertedChanges: false)
+      let watchdog = DispatchWorkItem {
+        Issue.record("Deadlock detected")
+        exit(1)
+      }
+      DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: watchdog)
+
+      @Sendable func write(_ count: Shared<Int>) {
+        count.withLock {
+          isWriting.signal()
+          _ = isResolving.wait(timeout: .now() + 1)
+          $0 += 1
+        }
+      }
+      @Sendable func resolve() {
+        _ = isWriting.wait(timeout: .now() + 1)
+        Thread.sleep(forTimeInterval: 0.02)
+        let onResolve: @Sendable () -> Void = {
+          isResolving.signal()
+          isResolving.signal()
+          Thread.sleep(forTimeInterval: 0.02)
+        }
+        LockingOrderDependency.$onResolve.withValue(onResolve) {
+          @Dependency(LockingOrderDependency.self) var dependency
+          _ = dependency.count
+        }
+      }
+      await withTaskGroup(of: Void.self) { group in
+        for _ in 1...2 {
+          group.addTask { [$count] in
+            if isTracking {
+              tracker.track { write($count) }
+            } else {
+              write($count)
+            }
+          }
+        }
+        group.addTask { resolve() }
+      }
+      watchdog.cancel()
+      #expect(count == 2)
     }
   }
 
@@ -329,5 +378,14 @@ import Testing
         )
       }
     #endif
+  }
+}
+
+private struct LockingOrderDependency: TestDependencyKey {
+  @TaskLocal static var onResolve: @Sendable () -> Void = {}
+  @SharedReader(.inMemory("count")) var count = 0
+  static var testValue: LockingOrderDependency {
+    onResolve()
+    return LockingOrderDependency()
   }
 }

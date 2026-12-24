@@ -49,8 +49,7 @@ final class _BoxReference<Value>: MutableReference, Observable, Perceptible, @un
   #if canImport(Combine)
     private var value: Value {
       willSet {
-        @Dependency(\.snapshots) var snapshots
-        if !snapshots.isAsserting {
+        if SharedChangeTrackerLocals.isAsserting != true {
           subject.send(newValue)
         }
       }
@@ -178,8 +177,7 @@ final class _PersistentReference<Key: SharedReaderKey>:
   #if canImport(Combine)
     private var value: Key.Value {
       willSet {
-        @Dependency(\.snapshots) var snapshots
-        if !snapshots.isAsserting {
+        if SharedChangeTrackerLocals.isAsserting != true {
           subject.send(newValue)
         }
       }
