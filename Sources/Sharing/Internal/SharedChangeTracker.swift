@@ -133,7 +133,9 @@ public struct SharedChangeTracker: Hashable, Sendable {
     try withDependencies {
       $0[SharedChangeTrackerKey.self] = self
     } operation: {
-      try body()
+      try SharedChangeTrackerLocals.$isAsserting.withValue(true) {
+        try body()
+      }
     }
   }
 
@@ -166,8 +168,12 @@ extension DependencyValues {
 }
 
 struct Snapshots: Sendable {
-  @Dependency(SharedChangeTrackerKey.self) var sharedChangeTracker
+  @Dependency(SharedChangeTrackerKey.self) private var assertingTracker
   @Dependency(SharedChangeTrackersKey.self) var sharedChangeTrackers
+
+  var sharedChangeTracker: SharedChangeTracker? {
+    SharedChangeTrackerLocals.isAsserting == false ? nil : assertingTracker
+  }
 
   var isTracking: Bool {
     !sharedChangeTrackers.isEmpty
@@ -215,6 +221,10 @@ struct Snapshots: Sendable {
       }
     }
   }
+}
+
+enum SharedChangeTrackerLocals {
+  @TaskLocal static var isAsserting: Bool?
 }
 
 private enum SharedChangeTrackerKey: DependencyKey {

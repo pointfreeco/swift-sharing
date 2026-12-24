@@ -1,8 +1,8 @@
-import Combine
 import Dependencies
+import DependenciesTestSupport
 import Foundation
 import PerceptionCore
-import Sharing
+@_spi(SharedChangeTracking) import Sharing
 import Testing
 
 #if CustomDump
@@ -74,50 +74,52 @@ import Testing
       }
     }
 
-    @Test func lockingOrderWhenWritingBeforeDependencyResolves() async {
-      await writeWhileDependencyResolves(writesFirst: true)
-    }
-
-    @Test func lockingOrderWhenWritingAfterDependencyStartsResolving() async {
-      await writeWhileDependencyResolves(writesFirst: false)
-    }
-
-    private func writeWhileDependencyResolves(writesFirst: Bool) async {
-      struct D: TestDependencyKey {
-        @SharedReader(.inMemory("count")) var count = 0
-        static var testValue: D {
-          Thread.sleep(forTimeInterval: 0.02)
-          return D()
-        }
-      }
-      struct Other: TestDependencyKey {
-        static var testValue: Other { Other() }
-      }
+    @Test(.dependencies, arguments: [false, true])
+    func lockingOrderWhenWritingWhileDependencyResolves(isTracking: Bool) async {
       @Shared(.inMemory("count")) var count = 0
-      let cancellable = $count.publisher.dropFirst().sink { _ in
-        @Dependency(Other.self) var other
-        _ = other
+      let isWriting = DispatchSemaphore(value: 0)
+      let isResolving = DispatchSemaphore(value: 0)
+      let tracker = SharedChangeTracker(reportUnassertedChanges: false)
+      let watchdog = DispatchWorkItem {
+        Issue.record("Deadlock detected")
+        exit(1)
       }
-      defer { cancellable.cancel() }
+      DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: watchdog)
 
-      let timeout = DispatchWorkItem { fatalError("Deadlock detected") }
-      DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: timeout)
-      defer { timeout.cancel() }
-
-      let a = Task {
-        try? await Task.sleep(nanoseconds: writesFirst ? 10_000_000 : 0)
-        @Dependency(D.self) var d
-        _ = d.count
-      }
-      let b = Task { [$count] in
-        try? await Task.sleep(nanoseconds: writesFirst ? 0 : 10_000_000)
-        $count.withLock {
-          Thread.sleep(forTimeInterval: 0.02)
+      @Sendable func write(_ count: Shared<Int>) {
+        count.withLock {
+          isWriting.signal()
+          _ = isResolving.wait(timeout: .now() + 1)
           $0 += 1
         }
       }
-      _ = await (a.value, b.value)
-      #expect(count == 1)
+      @Sendable func resolve() {
+        _ = isWriting.wait(timeout: .now() + 1)
+        Thread.sleep(forTimeInterval: 0.02)
+        let onResolve: @Sendable () -> Void = {
+          isResolving.signal()
+          isResolving.signal()
+          Thread.sleep(forTimeInterval: 0.02)
+        }
+        LockingOrderDependency.$onResolve.withValue(onResolve) {
+          @Dependency(LockingOrderDependency.self) var dependency
+          _ = dependency.count
+        }
+      }
+      await withTaskGroup(of: Void.self) { group in
+        for _ in 1...2 {
+          group.addTask { [$count] in
+            if isTracking {
+              tracker.track { write($count) }
+            } else {
+              write($count)
+            }
+          }
+        }
+        group.addTask { resolve() }
+      }
+      watchdog.cancel()
+      #expect(count == 2)
     }
   }
 
@@ -376,5 +378,14 @@ import Testing
         )
       }
     #endif
+  }
+}
+
+private struct LockingOrderDependency: TestDependencyKey {
+  @TaskLocal static var onResolve: @Sendable () -> Void = {}
+  @SharedReader(.inMemory("count")) var count = 0
+  static var testValue: LockingOrderDependency {
+    onResolve()
+    return LockingOrderDependency()
   }
 }
