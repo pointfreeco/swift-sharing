@@ -1,4 +1,5 @@
 import Dependencies
+import DependenciesTestSupport
 import Foundation
 import PerceptionCore
 import Sharing
@@ -72,6 +73,44 @@ import Testing
         taskGroup.addTask { await c.value }
       }
     }
+
+    @Test(.dependencies) func lockingOrderWithDependenciesWhileMutating() async {
+      struct D: TestDependencyKey {
+        static let isMutating = DispatchSemaphore(value: 0)
+        static let isResolving = DispatchSemaphore(value: 0)
+        @SharedReader(.inMemory("count")) var count = 0
+        static var testValue: D {
+          isResolving.signal()
+          return D()
+        }
+      }
+      let group = DispatchGroup()
+      withEscapedDependencies { dependencies in
+        DispatchQueue.global().async(group: group) {
+          dependencies.yield {
+            @Shared(.inMemory("count")) var count = 0
+            $count.withLock {
+              $0 += 1
+              D.isMutating.signal()
+              D.isResolving.wait()
+            }
+          }
+        }
+        DispatchQueue.global().async(group: group) {
+          dependencies.yield {
+            D.isMutating.wait()
+            @Dependency(D.self) var d
+            _ = d
+          }
+        }
+      }
+      let result = await withUnsafeContinuation { continuation in
+        DispatchQueue.global().async {
+          continuation.resume(returning: group.wait(timeout: .now() + 5))
+        }
+      }
+      #expect(result == .success, "Deadlock detected")
+    }
   }
 
   @Suite struct BoxReference {
@@ -85,6 +124,44 @@ import Testing
       $copy.withLock { $0 += 1 }
       #expect(count == 2)
       #expect(copy == 2)
+    }
+
+    @Test(.dependencies) func lockingOrderWithDependenciesWhileMutating() async {
+      struct D: TestDependencyKey {
+        static let shared = Shared(value: 0)
+        static let isMutating = DispatchSemaphore(value: 0)
+        static let isResolving = DispatchSemaphore(value: 0)
+        var count: Int
+        static var testValue: D {
+          isResolving.signal()
+          return D(count: shared.wrappedValue)
+        }
+      }
+      let group = DispatchGroup()
+      withEscapedDependencies { dependencies in
+        DispatchQueue.global().async(group: group) {
+          dependencies.yield {
+            D.shared.withLock {
+              $0 += 1
+              D.isMutating.signal()
+              D.isResolving.wait()
+            }
+          }
+        }
+        DispatchQueue.global().async(group: group) {
+          dependencies.yield {
+            D.isMutating.wait()
+            @Dependency(D.self) var d
+            _ = d
+          }
+        }
+      }
+      let result = await withUnsafeContinuation { continuation in
+        DispatchQueue.global().async {
+          continuation.resume(returning: group.wait(timeout: .now() + 5))
+        }
+      }
+      #expect(result == .success, "Deadlock detected")
     }
   }
 

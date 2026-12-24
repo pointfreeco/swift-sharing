@@ -43,5 +43,6 @@
 #endif
 
 enum SharedPublisherLocals {
+  @TaskLocal static var isAsserting = false
   @TaskLocal static var isLoading = false
 }

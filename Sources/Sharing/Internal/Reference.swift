@@ -49,8 +49,7 @@ final class _BoxReference<Value>: MutableReference, Observable, Perceptible, @un
   #if canImport(Combine)
     private var value: Value {
       willSet {
-        @Dependency(\.snapshots) var snapshots
-        if !snapshots.isAsserting {
+        if !SharedPublisherLocals.isAsserting {
           subject.send(newValue)
         }
       }
@@ -117,8 +116,11 @@ final class _BoxReference<Value>: MutableReference, Observable, Perceptible, @un
   }
 
   func withLock<R>(_ body: (inout Value) throws -> R) rethrows -> R {
-    try withMutation(keyPath: \.value) {
-      try lock.withLock { try body(&value) }
+    @Dependency(\.snapshots) var snapshots
+    return try SharedPublisherLocals.$isAsserting.withValue(snapshots.isAsserting) {
+      try withMutation(keyPath: \.value) {
+        try lock.withLock { try body(&value) }
+      }
     }
   }
 
@@ -178,8 +180,7 @@ final class _PersistentReference<Key: SharedReaderKey>:
   #if canImport(Combine)
     private var value: Key.Value {
       willSet {
-        @Dependency(\.snapshots) var snapshots
-        if !snapshots.isAsserting {
+        if !SharedPublisherLocals.isAsserting {
           subject.send(newValue)
         }
       }
@@ -274,8 +275,11 @@ final class _PersistentReference<Key: SharedReaderKey>:
       return lock.withLock { value }
     }
     set {
-      withMutation(keyPath: \.value) {
-        lock.withLock { value = newValue }
+      @Dependency(\.snapshots) var snapshots
+      SharedPublisherLocals.$isAsserting.withValue(snapshots.isAsserting) {
+        withMutation(keyPath: \.value) {
+          lock.withLock { value = newValue }
+        }
       }
     }
   }
@@ -394,10 +398,14 @@ extension _PersistentReference: MutableReference, Equatable where Key: SharedKey
   }
 
   func withLock<R>(_ body: (inout Key.Value) throws -> R) rethrows -> R {
-    try withMutation(keyPath: \.value) {
-      let (result, modifiedValue) = try lock.withLock {
-        let result = try body(&value)
-        return (result, value)
+    @Dependency(\.snapshots) var snapshots
+    let isAsserting = snapshots.isAsserting
+    return try withMutation(keyPath: \.value) {
+      let (result, modifiedValue) = try SharedPublisherLocals.$isAsserting.withValue(isAsserting) {
+        try lock.withLock {
+          let result = try body(&value)
+          return (result, value)
+        }
       }
       let key = key
       key.save(
